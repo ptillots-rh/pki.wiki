@@ -34,7 +34,7 @@ CA Server
 Signing operation / HSM
 ```
 
-# Component Boundaries
+# DNS Plugin Architecture
 Both DNS adapters are optional and omitted from default builds. CAA is disabled by default. When explicitly enabled, a missing or unusable provider must prevent issuance rather than silently disable checking.
 ```text
                     ACME startup
@@ -80,9 +80,15 @@ Optional implementations of the provider and client:
 | dnsjava adapter           |   | libunbound adapter        |
 |                           |   |                           |
 | Java DNS message handling |   | Java adapter + JNI bridge |
-|            |              |   |            |              |
-|            v              |   |            v              |
-| Configured DNS resolver   |   | Native libunbound         |
+|                           |   |            |              |
+|                           |   |            v              |
+|                           |   | Native libunbound         |
++===========================+   +===========================+
+              |                              |
+              v                              v
++===========================+   +===========================+
+| Configured DNS resolver   |   | Upstream DNS              |
+| Separate process/service  |   | infrastructure            |
 +===========================+   +===========================+
 ```
 At startup, ACME loads one configured provider, which creates a DNS client. The shared CAA engine uses that client through the common interface without depending on dnsjava or libunbound types. The provider class determines its fixed DNSSEC behavior. ACME owns the client lifecycle and closes it during shutdown. Disabled CAA does not load a provider.

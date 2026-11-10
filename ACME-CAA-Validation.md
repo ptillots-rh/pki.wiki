@@ -1,4 +1,8 @@
+# Overview
+These diagrams describe the proposed CAA validation architecture for ACME. Phase 1 provides CAA checking without requiring DNSSEC. Phase 2 adds DNSSEC enforcement through the same DNS interface. Deployment restrictions and supported configurations remain subject to qualification.
+
 # Deployment Topology
+ACME performs CAA before submitting enrollment. For covered certificates, CA authorization and profile controls must prevent routes that bypass these checks, preserve the checked names, and ensure signing occurs within the accepted CAA decision lifetime.
 ```text
 Protected ACME / Validation Tier
 Outside the signing network
@@ -31,33 +35,60 @@ Signing operation / HSM
 ```
 
 # Component Boundaries
+Both DNS adapters are optional and omitted from default builds. CAA is disabled by default. When explicitly enabled, a missing or unusable provider must prevent issuance rather than silently disable checking.
 ```text
-pki-acme: included in default builds
-+====================================================+
-| ACMEOrderServlet.finalizeOrder()                    |
-|     |                                              |
-|     +--> Validate CSR                              |
-|     +--> CAAIssuanceGate                            |
-|     |        |                                     |
-|     |        v                                     |
-|     |    DefaultCAAValidator                       |
-|     |        |                                     |
-|     |        v                                     |
-|     |    CAADNSClient interface                     |
-|     |                                              |
-|     +--> Invoke configured issuer, if permitted     |
-+====================================================+
-               |
-               | Provider selected through caa.conf
-               v
-Optional adapters: either, both, or neither installed
-+=======================+  +=========================+
-| dnsjava adapter       |  | libunbound adapter       |
-| Java JAR              |  | Java JAR + JNI bridge   |
-+=======================+  +=========================+
+                    ACME startup
+                         |
+                         | Read caa.conf
+                         | dns.class + dns.settings.*
+                         v
+              +=======================+
+              | CAADNSClientLoader    |
+              +=======================+
+                         |
+                         | Load configured implementation
+                         v
+              +=======================+
+              | CAADNSClientProvider  |  Provider SPI
+              | open(config)          |
+              +=======================+
+                         |
+                         | Creates
+                         v
+              +=======================+
+              | CAADNSClient          |  Common DNS interface
+              +=======================+
+                         ^
+                         | Uses
+              +=======================+
+              | DefaultCAAValidator   |
+              | Discovery and policy  |
+              +=======================+
+                         ^
+                         |
+              +=======================+
+              | CAAIssuanceGate       |
+              +=======================+
+                         ^
+                         |
+              ACME finalization flow
+
+
+Optional implementations of the provider and client:
+
++===========================+   +===========================+
+| dnsjava adapter           |   | libunbound adapter        |
+|                           |   |                           |
+| Java DNS message handling |   | Java adapter + JNI bridge |
+|            |              |   |            |              |
+|            v              |   |            v              |
+| Configured DNS resolver   |   | Native libunbound         |
++===========================+   +===========================+
 ```
+At startup, ACME loads one configured provider, which creates a DNS client. The shared CAA engine uses that client through the common interface without depending on dnsjava or libunbound types. The provider class determines its fixed DNSSEC behavior. ACME owns the client lifecycle and closes it during shutdown. Disabled CAA does not load a provider.
 
 # DNSSEC Alternatives
+Delegated validation places DNSSEC and trust-anchor maintenance in the resolver process. Local validation uses an externally maintained static trust-anchor file loaded by libunbound. Both paths must block bogus data and unusable required assurance without an unchecked fallback.
 ```text
 Delegated DNSSEC
 

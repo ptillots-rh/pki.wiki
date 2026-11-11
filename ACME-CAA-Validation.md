@@ -8,6 +8,63 @@ Deployment restrictions, dependency delivery and supported configurations requir
 
 Security-sensitive: issuance authorization, DNS response processing and DNSSEC trust handling require focused security and standards review.
 
+# Issuance Workflow
+
+```text
+ACME client submits finalize request with CSR
+                    |
+                    v
+       Validate CSR against order identifiers
+                    |
+          +---------+---------+
+          |                   |
+        Invalid             Valid
+          |                   |
+          v                   v
+    Reject request       CAA enabled?
+                              |
+                    +---------+---------+
+                    |                   |
+                   Yes                  No
+                    |                   |
+                    v                   |
+       Extract DNS names and            |
+       retain wildcard status           |
+                    |                   |
+                    v                   |
+       Obtain trusted ACME account      |
+       and validation-method context    |
+                    |                   |
+                    v                   |
+       Discover and evaluate CAA        |
+       for every certificate DNS name   |
+                    |                   |
+                    v                   |
+       Every name allowed and           |
+       decision still unexpired?        |
+                    |                   |
+          +---------+---------+         |
+          |                   |         |
+          No                 Yes        |
+          |                   |         |
+          v                   +----+----+
+    Mark order invalid             |
+    Return CAA/DNS error           v
+    Do not invoke issuer     Invoke configured issuer
+                                   |
+                                   v
+                         CA authorization, profile
+                         and request checks
+                                   |
+                                   v
+                         Sign if checks succeed
+                                   |
+                                   v
+                         ACME stores certificate ID
+                         and marks order valid
+```
+The diagram shows the successful issuer path. Issuer failures follow normal ACME error handling. Deployment controls must preserve the checked names and CAA decision freshness through actual signing.
+
 # Deployment Topology
 
 ACME performs CAA checking after CSR/order consistency checks and before submitting enrollment to the CA.

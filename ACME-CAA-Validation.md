@@ -37,59 +37,82 @@ Signing operation / HSM
 # DNS Plugin Architecture
 Both DNS adapters are optional and omitted from default builds. CAA is disabled by default. When explicitly enabled, a missing or unusable provider must prevent issuance rather than silently disable checking.
 ```text
-                    ACME startup
-                         |
-                         | Read caa.conf
-                         | dns.class + dns.settings.*
-                         v
-              +=======================+
-              | CAADNSClientLoader    |
-              +=======================+
-                         |
-                         | Load configured implementation
-                         v
-              +=======================+
-              | CAADNSClientProvider  |  Provider SPI
-              | open(config)          |
-              +=======================+
-                         |
-                         | Creates
-                         v
-              +=======================+
-              | CAADNSClient          |  Common DNS interface
-              +=======================+
-                         ^
-                         | Uses
-              +=======================+
-              | DefaultCAAValidator   |
-              | Discovery and policy  |
-              +=======================+
-                         ^
-                         |
-              +=======================+
-              | CAAIssuanceGate       |
-              +=======================+
-                         ^
-                         |
-              ACME finalization flow
+1. dnsjava + delegated validating resolver
+   --------------------------------------
+
+   ACME JVM                         Separate resolver process
+   +------------------------+       +-------------------------+
+   | CAA policy engine      |       | Trusted local Unbound   |
+   |          |             |       |                         |
+   | CAADNSClient interface |       | DNSSEC validation       |
+   |          |             |       | Trust-anchor management |
+   | dnsjava adapter        |------>| Cache                   |----> DNS
+   +------------------------+ TCP   +-------------------------+
+                              loopback
+
+   Provider: DNSJavaCAAProvider$LocalValidatingResolver
+
+   Trust: ACME relies on the configured resolver to withhold bogus answers.
+   Anchors: managed by the resolver and its operational owner.
 
 
-Optional implementations of the provider and client:
+2. dnsjava internal validating resolver
+   -----------------------------------
 
-+===========================+   +===========================+
-| dnsjava adapter           |   | libunbound adapter        |
-|                           |   |                           |
-| Java DNS message handling |   | Java adapter + JNI bridge |
-|                           |   |            |              |
-|                           |   |            v              |
-|                           |   | Native libunbound         |
-+===========================+   +===========================+
-              |                              |
-              v                              v
-+===========================+   +===========================+
-| Configured DNS resolver   |   | Upstream DNS              |
-| Separate process/service  |   | infrastructure            |
-+===========================+   +===========================+
+   ACME JVM
+   +--------------------------------------+
+   | CAA policy engine                    |
+   |          |                           |
+   | CAADNSClient interface               |
+   |          |                           |
+   | dnsjava adapter                      |
+   |          |                           |
+   | dnsjava ValidatingResolver           |
+   |   Signature and chain validation     |
+   |          ^                           |
+   |   Static DS/DNSKEY trust-anchor file  |
+   +-------------------|------------------+
+                       |
+                       | TCP
+                       v
+                Configured DNS resolver ----> DNS
+
+   Provider: DNSJavaCAAProvider$Validating
+
+   Trust: ACME validates locally; upstream AD is not trusted.
+   Anchors: maintained externally and loaded at initialization.
+            Updates require an ACME instance restart.
+            No automatic RFC 5011 rollover.
+
+
+3. libunbound local validation
+   --------------------------
+
+   ACME process
+   +--------------------------------------+
+   | Java                                 |
+   |   CAA policy engine                  |
+   |          |                           |
+   |   CAADNSClient interface             |
+   |          |                           |
+   |   libunbound adapter                 |
+   |          | JNI                       |
+   | Native   v                           |
+   |   libunbound                         |
+   |     Signature and chain validation   |
+   |          ^                           |
+   |   Static DS/DNSKEY trust-anchor file  |
+   +-------------------|------------------+
+                       |
+                       v
+                Configured DNS forwarder ----> DNS
+
+   Provider: LibUnboundCAAProvider$Validating
+
+   Trust: ACME validates locally; upstream AD is not trusted.
+   Anchors: maintained externally and loaded at initialization.
+            Updates require an ACME instance restart.
+            No automatic RFC 5011 rollover.
 ```
 At startup, ACME loads one configured provider, which creates a DNS client. The shared CAA engine uses that client through the common interface without depending on dnsjava or libunbound types. The provider class determines its fixed DNSSEC behavior. ACME owns the client lifecycle and closes it during shutdown. Disabled CAA does not load a provider.
 
@@ -126,3 +149,14 @@ ACME process
                        v
                 DNS infrastructure
 ```
+Shared behavior
+---------------
+
+Secure data or established legitimate insecurity -> evaluate CAA policy
+Bogus data, lookup failure or unusable assurance   -> block issuer submission
+
+Delegated AD-clear acceptance depends on the trusted enforcing-resolver
+contract; AD clear alone does not prove legitimate insecurity.
+
+All paths require bounded resources, freshness checks and operational
+ownership. Local validation still requires DNS connectivity.
